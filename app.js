@@ -7,6 +7,14 @@ const isRaw = c => !!(I[c] && I[c].r);
 const BELTS = { 1: 60, 2: 120, 3: 270, 4: 480, 5: 780, 6: 1200 };
 const PIPE = 600; // Pipeline Mk.2, m3/min
 
+// Building power draw in MW (hand-typed — the data dump carries recipe power
+// only for variable-power machines; for those, the recipe's own average wins).
+const MACHINE_MW = {
+  Smelter: 4, Constructor: 4, Assembler: 15, Foundry: 16, Packager: 10,
+  OilRefinery: 30, Manufacturer: 55, Blender: 75,
+  HadronCollider: 500, QuantumEncoder: 1000, Converter: 250
+};
+
 /* ---------- seed: KU's real facade (from brain/wiki facade-map, 2026-07-13) ---------- */
 const SEED_SLOTS = {
   1:'Recipe_Alternate_PureIronIngot_C', 2:'Recipe_Alternate_PureIronIngot_C', 3:'Recipe_Alternate_PureIronIngot_C',
@@ -30,19 +38,33 @@ const TALL = new Set([1, 7]);  // L1 refineries, L7 blenders/accelerator
 function seedConfig() {
   const slots = {};
   for (let i = 1; i <= LEVELS * 8; i++) slots[i] = { recipe: SEED_SLOTS[i] || null, mode: 'auto', rate: 0 };
-  return {
-    beltTier: 5,
-    slots,
-    targets: [
-      { item: 'Desc_SpaceElevatorPart_5_C', rate: 3 },   // Adaptive Control Unit
-      { item: 'Desc_SpaceElevatorPart_2_C', rate: 3 },   // Versatile Framework
-      { item: 'Desc_SpaceElevatorPart_4_C', rate: 2 }    // Modular Engine
-    ]
-  };
+  // Phase-4-ish demand: the elevator-part slots are pinned; their output shows as excess (= exports)
+  slots[44] = { recipe: SEED_SLOTS[44], mode: 'fixed', rate: 3 };  // Adaptive Control Unit
+  slots[35] = { recipe: SEED_SLOTS[35], mode: 'fixed', rate: 3 };  // Versatile Framework
+  slots[42] = { recipe: SEED_SLOTS[42], mode: 'fixed', rate: 2 };  // Modular Engine
+  return { beltTier: 5, slots };
+}
+
+// pre-v2 configs had a targets panel; fold each target into a pinned producer slot
+function migrate(c) {
+  if (!c || !c.targets) return c;
+  for (const t of c.targets) {
+    const id = Object.keys(c.slots || {}).find(id => {
+      const s = c.slots[id];
+      return s && s.recipe && R[s.recipe] && R[s.recipe].o[0][0] === t.item;
+    });
+    if (id) {
+      c.slots[id].mode = 'fixed';
+      c.slots[id].rate = (+c.slots[id].rate || 0) + (+t.rate || 0);
+    }
+  }
+  delete c.targets;
+  return c;
 }
 
 let cfg = load() || seedConfig();
 let sel = null;
+let suggOpen = false;
 
 /* ---------- engine ---------- */
 function perMachine(rk, item) {
@@ -52,6 +74,10 @@ function perMachine(rk, item) {
 function primary(rk) { return R[rk].o[0][0]; }
 function levelOf(id) { return Math.floor((id - 1) / 8) + 1; }
 function capOf(item) { return isLiquid(item) ? PIPE : BELTS[cfg.beltTier]; }
+function powerOf(rk, machines) {
+  const r = R[rk];
+  return machines * (r.p > 1 ? r.p : (MACHINE_MW[r.m] || 0));
+}
 
 function solve() {
   const producer = {};
@@ -71,11 +97,8 @@ function solve() {
     mark[item] = 2; order.push(item);
   };
   Object.keys(producer).forEach(visit);
-  for (const t of cfg.targets) visit(t.item);
 
   const demand = {};
-  for (const t of cfg.targets) demand[t.item] = (demand[t.item] || 0) + (+t.rate || 0);
-
   const out = {};   // id -> actual output rate of primary product
 
   // backward pass, consumers before producers: demand pulls the 'auto' slots
@@ -105,9 +128,8 @@ function solve() {
     }
   }
 
-  // balance: everything made vs everything used (targets count as used)
+  // balance: everything made vs everything used
   const prod = {}, used = {};
-  for (const t of cfg.targets) used[t.item] = (used[t.item] || 0) + (+t.rate || 0);
   const tally = id => {
     const s = cfg.slots[id], r = R[s.recipe];
     const machines = (out[id] || 0) / perMachine(s.recipe, primary(s.recipe));
@@ -144,19 +166,18 @@ function solve() {
     else if (u - p > 0.0001) deficit[item] = u - p;
   }
 
-  // per-slot report
+  // per-slot report + total power
   const slots = {};
+  let powerMW = 0;
   for (const [id, s] of Object.entries(cfg.slots)) {
     if (!s.recipe || !R[s.recipe]) { slots[id] = null; continue; }
     const item = primary(s.recipe);
     const rate = out[id] || 0;
     const cap = capOf(item);
-    slots[id] = {
-      item, rate, cap,
-      machines: rate / perMachine(s.recipe, item),
-      belts: cap ? rate / cap : 0,
-      fluid: isLiquid(item)
-    };
+    const machines = rate / perMachine(s.recipe, item);
+    const mw = powerOf(s.recipe, machines);
+    powerMW += mw;
+    slots[id] = { item, rate, cap, machines, mw, belts: cap ? rate / cap : 0, fluid: isLiquid(item) };
   }
 
   // up-only rule: a producer must not sit ABOVE its consumer
@@ -176,7 +197,34 @@ function solve() {
   for (const item of new Set([...Object.keys(prod), ...Object.keys(used)]))
     balance[item] = { p: prod[item] || 0, u: used[item] || 0 };
 
-  return { slots, imports, deficit, violations, cycles: cyc, balance, producer };
+  return { slots, imports, deficit, violations, cycles: cyc, balance, producer, powerMW };
+}
+
+/* ---------- "relieve this line": try every recipe swap elsewhere, keep what lowers this slot ---------- */
+function suggest(selId, base) {
+  const baseRate = base.slots[selId] ? base.slots[selId].rate : 0;
+  const baseBusts = new Set(Object.entries(base.slots)
+    .filter(([, r]) => r && r.belts > 1.0001).map(([id]) => +id));
+  const results = [];
+  for (const [jid, s] of Object.entries(cfg.slots)) {
+    const j = +jid;
+    if (j === selId || !s.recipe || !R[s.recipe]) continue;
+    const cur = s.recipe, prim = primary(cur);
+    for (const [rk, r] of Object.entries(R)) {
+      if (rk === cur || r.o[0][0] !== prim) continue;
+      s.recipe = rk;                 // try the swap in place, then restore
+      const res = solve();
+      s.recipe = cur;
+      const nr = res.slots[selId] ? res.slots[selId].rate : 0;
+      if (nr >= baseRate - 0.5) continue;
+      const newBusts = Object.entries(res.slots)
+        .filter(([id, r2]) => r2 && r2.belts > 1.0001 && !baseBusts.has(+id))
+        .map(([, r2]) => nm(r2.item));
+      results.push({ slot: j, from: R[cur].n, to: r.n, rate: nr, newBusts });
+    }
+  }
+  results.sort((a, b) => a.rate - b.rate);
+  return results.slice(0, 8);
 }
 
 /* ---------- render ---------- */
@@ -227,11 +275,10 @@ function render() {
     b.onclick = () => { sel = +b.dataset.id; render(); });
 
   const active = Object.values(res.slots).filter(r => r && r.rate > 0.0001).length;
-  el('sub').textContent = active + ' slots running · ' + Object.keys(res.imports).length + ' imports';
+  el('sub').textContent = active + ' slots running · ' + Object.keys(res.imports).length + ' imports · ~' + Math.round(res.powerMW).toLocaleString() + ' MW';
   el('elevNote').textContent = 'L1 bottom → L' + LEVELS + ' top';
 
   renderInspector(res);
-  renderTargets();
   renderWarnings(res);
   renderProduction(res);
   renderPorts(res);
@@ -266,15 +313,24 @@ function renderInspector(res) {
   p.innerHTML = '<h2><span>Slot ' + sel + ' &middot; L' + lv + '</span>'
     + (s.recipe && R[s.recipe].a ? '<span class="tag">ALT</span>' : '') + '</h2>'
     + '<div class="body">'
-    + '<div class="fld"><label for="rsel">Recipe</label><select id="rsel"><option value="">&mdash; empty &mdash;</option>' + opts + '</select></div>'
+    + '<div class="fld"><label for="rsel">Recipe</label><div class="hrow">'
+    + '<select id="rsel"><option value="">&mdash; empty &mdash;</option>' + opts + '</select>'
+    + (s.recipe ? '<button class="btn" id="rclear" title="Empty this slot">&times;</button>' : '')
+    + '</div></div>'
     + (s.recipe ? '<div class="fld"><label>Rate mode</label><div class="modes">'
         + modes.map(([m, lbl]) => '<button data-m="' + m + '" aria-pressed="' + (s.mode === m) + '">' + lbl + '</button>').join('')
         + '</div></div>' : '')
     + (s.mode === 'supply' ? '<span class="muted">Runs as fast as leftover input on the belts allows. Imported inputs don&rsquo;t limit it &mdash; the belt cap does.</span>' : '')
     + (s.mode === 'fixed' ? '<div class="fld"><label for="rin">Pinned rate /min</label><input type="number" id="rin" min="0" step="0.5" value="' + s.rate + '"></div>' : '')
-    + (r ? '<div class="row"><span class="k">Machines</span><span>' + (R[s.recipe] ? R[s.recipe].m : '') + ' &times; ' + r.machines.toFixed(2) + '</span></div>'
-         + '<div class="row"><span class="k">' + (r.fluid ? 'Pipe' : 'Belt') + ' load</span><span>' + fmt(r.rate) + ' / ' + r.cap + ' /min = <b>' + (r.belts).toFixed(2) + '</b></span></div>' : '')
-    + io + '</div>';
+    + (r ? '<div class="row"><span class="k">Machines</span><span>' + R[s.recipe].m + ' &times; ' + r.machines.toFixed(2) + '</span></div>'
+         + '<div class="row"><span class="k">' + (r.fluid ? 'Pipe' : 'Belt') + ' load</span><span>' + fmt(r.rate) + ' / ' + r.cap + ' /min = <b>' + (r.belts).toFixed(2) + '</b></span></div>'
+         + '<div class="row"><span class="k">Power</span><span>~' + fmt(r.mw) + ' MW</span></div>' : '')
+    + io
+    + (s.recipe && r && r.rate > 0.0001
+        ? '<details id="sugg"' + (suggOpen ? ' open' : '') + '><summary>Relieve this line</summary><div id="suggBody">'
+          + (suggOpen ? suggHtml(res) : '') + '</div></details>'
+        : '')
+    + '</div>';
 
   const rs = el('rsel');
   if (rs) rs.onchange = e => {
@@ -282,6 +338,8 @@ function renderInspector(res) {
     if (s.recipe && s.mode === 'fixed') s.rate = 0;
     render();
   };
+  const rc = el('rclear');
+  if (rc) rc.onclick = () => { s.recipe = null; s.mode = 'auto'; s.rate = 0; render(); };
   p.querySelectorAll('.modes button').forEach(b => b.onclick = () => {
     s.mode = b.dataset.m;
     if (s.mode === 'off') s.rate = 0;
@@ -290,21 +348,23 @@ function renderInspector(res) {
   });
   const ri = el('rin');
   if (ri) ri.onchange = e => { s.rate = +e.target.value || 0; render(); };
+  const dg = el('sugg');
+  if (dg) dg.ontoggle = () => {
+    suggOpen = dg.open;
+    if (dg.open) el('suggBody').innerHTML = suggHtml(res);
+  };
 }
 
-function renderTargets() {
-  const finals = Object.keys(I).filter(c => Object.values(R).some(r => r.o.some(o => o[0] === c)))
-    .sort((a, b) => nm(a).localeCompare(nm(b)));
-  el('targets').innerHTML = cfg.targets.map((t, i) =>
-    '<div class="row"><select data-i="' + i + '" class="tsel">'
-    + finals.map(c => '<option value="' + c + '"' + (c === t.item ? ' selected' : '') + '>' + nm(c) + '</option>').join('')
-    + '</select><input type="number" class="tin" data-i="' + i + '" value="' + t.rate + '" min="0" step="0.5" title="/min">'
-    + '<button class="btn tdel" data-i="' + i + '">&times;</button></div>').join('')
-    + '<button class="btn" id="tadd">+ Add target</button>';
-  el('targets').querySelectorAll('.tsel').forEach(s => s.onchange = e => { cfg.targets[+e.target.dataset.i].item = e.target.value; render(); });
-  el('targets').querySelectorAll('.tin').forEach(s => s.onchange = e => { cfg.targets[+e.target.dataset.i].rate = +e.target.value || 0; render(); });
-  el('targets').querySelectorAll('.tdel').forEach(s => s.onclick = e => { cfg.targets.splice(+e.target.dataset.i, 1); render(); });
-  el('tadd').onclick = () => { cfg.targets.push({ item: 'Desc_SpaceElevatorPart_1_C', rate: 1 }); render(); };
+function suggHtml(res) {
+  const list = suggest(sel, res);
+  if (!list.length) return '<span class="muted">No single recipe swap elsewhere lowers this line.</span>';
+  const cur = res.slots[sel].rate;
+  return '<table>' + list.map(x =>
+    '<tr><td>s' + x.slot + ' &middot; ' + x.to.replace('Alternate: ', '') + '</td>'
+    + '<td class="n">' + fmt(cur) + ' &rarr; <b>' + fmt(x.rate) + '</b>'
+    + (x.newBusts.length ? ' <span class="tag" style="background:var(--bad-bg);color:var(--bad)">new bust: ' + x.newBusts.join(', ') + '</span>' : '')
+    + '</td></tr>').join('') + '</table>'
+    + '<span class="muted">Each row = one swap in another slot; the number is what this line would drop to. Offered info, not a promise it&rsquo;s globally better.</span>';
 }
 
 function renderWarnings(res) {
@@ -332,7 +392,7 @@ function renderWarnings(res) {
 
 function renderProduction(res) {
   const rows = Object.entries(res.balance)
-    .filter(([c, b]) => b.p > 0.0001)
+    .filter(([, b]) => b.p > 0.0001)
     .sort((a, b) => b[1].p - a[1].p);
   el('prod').innerHTML = rows.length
     ? '<tr class="muted"><td>item</td><td class="n">made</td><td class="n">excess</td></tr>'
@@ -354,7 +414,7 @@ function renderPorts(res) {
 
 /* ---------- io ---------- */
 function save() { try { localStorage.setItem('facade-v1', JSON.stringify(cfg)); } catch (e) {} }
-function load() { try { return JSON.parse(localStorage.getItem('facade-v1')); } catch (e) { return null; } }
+function load() { try { return migrate(JSON.parse(localStorage.getItem('facade-v1'))); } catch (e) { return null; } }
 
 el('belt').innerHTML = Object.keys(BELTS).map(k => '<option value="' + k + '">Mk.' + k + ' — ' + BELTS[k] + '/min</option>').join('');
 el('belt').onchange = e => { cfg.beltTier = +e.target.value; render(); };
@@ -367,7 +427,7 @@ el('loadBtn').onclick = () => el('loadFile').click();
 el('loadFile').onchange = e => {
   const f = e.target.files[0]; if (!f) return;
   const rd = new FileReader();
-  rd.onload = () => { try { cfg = JSON.parse(rd.result); sel = null; render(); } catch (err) { alert('That file is not valid planner JSON.'); } };
+  rd.onload = () => { try { cfg = migrate(JSON.parse(rd.result)); sel = null; render(); } catch (err) { alert('That file is not valid planner JSON.'); } };
   rd.readAsText(f);
 };
 el('reset').onclick = () => {
@@ -375,9 +435,9 @@ el('reset').onclick = () => {
   cfg = seedConfig(); sel = null; render();
 };
 el('clear').onclick = () => {
-  if (!confirm('Empty every slot and remove all targets?')) return;
+  if (!confirm('Empty every slot?')) return;
   for (const s of Object.values(cfg.slots)) { s.recipe = null; s.mode = 'auto'; s.rate = 0; }
-  cfg.targets = []; sel = null; render();
+  sel = null; render();
 };
 
 render();

@@ -29,12 +29,33 @@ The **only hand-typed numbers** are belt/pipe throughputs in `app.js`
 
 ## How the solver works
 
-Demand-driven: you set Space Elevator targets, demand propagates backward through
-whichever slot produces each item (topologically sorted, cycle-guarded). Pinned
-slots ("Max belt" / "Pin rate") supply first; the remainder splits across "From
-demand" slots. It deliberately does **not** solve mixed constraint systems — an
-unmeetable demand shows as a red deficit instead, which is how you actually
-iterate in-game.
+Demand-driven: pin the end-product slots at a rate ("Pin rate"), and demand
+propagates backward through whichever slot produces each item (topologically
+sorted, cycle-guarded). Pinned slots supply first; the remainder splits across
+"From demand" slots. Pinned end-product output shows as **excess** in the
+Production panel — that's what leaves the factory.
 
-Config (slot assignments, targets, belt tier) autosaves to localStorage and can
+Slot rate modes:
+
+- **From demand** — makes exactly what the slots above ask for (default)
+- **From supply** — bottom-up: runs as fast as leftover input on the belts
+  allows (imported inputs don't limit it; the belt cap does)
+- **Max belt** — pegged at one full belt/pipe
+- **Pin rate** — fixed output; this is also how you set factory targets
+- **Off** — 0/min without unassigning the recipe
+
+It deliberately does **not** solve mixed constraint systems — an unmeetable
+demand shows as a deficit warning instead, which is how you actually iterate
+in-game.
+
+**"Relieve this line"** (in the slot inspector): tries every recipe swap in
+every other slot and lists the ones that would lower the selected line, with
+the resulting rate and a flag if the swap creates a new belt-bust elsewhere.
+Offered info, not a promise it's globally better.
+
+Power is estimated from a hand-typed machine-MW table (`MACHINE_MW` in
+`app.js`); variable-power machines (Particle Accelerator etc.) use the
+recipe's own average instead.
+
+Config (slot assignments, modes, belt tier) autosaves to localStorage and can
 be exported/imported as JSON.

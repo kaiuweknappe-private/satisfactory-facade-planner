@@ -117,10 +117,9 @@
   }
   .panel .body { padding: 10px 12px; display: flex; flex-direction: column; gap: 8px; }
   .row { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; }
-  /* target rows: the select must shrink, not overflow the panel */
-  .row .tsel { flex: 1 1 0; min-width: 0; }
-  .row .tin { flex: none; width: 58px; }
-  .row .tdel { flex: none; }
+  .hrow { display: flex; gap: 6px; }
+  .hrow select { flex: 1 1 0; min-width: 0; }
+  .hrow .btn { flex: none; }
   .row .k { color: var(--dim); }
   .muted { color: var(--faint); font-size: 11.5px; }
   .fld { display: flex; flex-direction: column; gap: 3px; }
@@ -138,5 +137,11 @@
   table { width: 100%; border-collapse: collapse; font-size: 11.5px; }
   td { padding: 2px 0; }
   td.n { text-align: right; color: var(--text); }
-  .scroll { max-height: 260px; overflow-y: auto; }
+  .scroll { max-height: 260px; overflow-y: auto; scrollbar-gutter: stable; padding-right: 4px; }
   .tag { font-size: 9px; padding: 0 4px; border-radius: 2px; background: var(--accent-soft); color: var(--accent); letter-spacing: .05em; }
+  details summary {
+    cursor: pointer; color: var(--dim); font-size: 10px;
+    text-transform: uppercase; letter-spacing: .07em; user-select: none;
+  }
+  details summary:hover { color: var(--accent); }
+  details[open] summary { margin-bottom: 6px; }
