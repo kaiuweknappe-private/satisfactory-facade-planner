@@ -39,7 +39,9 @@ Slot rate modes:
 
 - **From demand** — makes exactly what the slots above ask for (default)
 - **From supply** — bottom-up: runs as fast as leftover input on the belts
-  allows (imported inputs don't limit it; the belt cap does)
+  allows (imported inputs don't limit it; the belt cap does). Demand-driven
+  consumers are served first; leftovers contested by several supply slots
+  are split max-min fair (equal shares, unused share redistributed)
 - **Max belt** — pegged at one full belt/pipe
 - **Pin rate** — fixed output; this is also how you set factory targets
 - **Off** — 0/min without unassigning the recipe

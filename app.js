@@ -139,23 +139,90 @@ function solve() {
   for (const [id, s] of Object.entries(cfg.slots))
     if (s.recipe && R[s.recipe] && s.mode !== 'supply') tally(+id);
 
-  // forward pass, ingredients first: 'supply' slots run as fast as leftover input allows.
-  // Inputs with no facade producer are imports and don't limit — the belt cap does.
-  for (const item of order) {
-    for (const id of producer[item] || []) {
-      const s = cfg.slots[id];
-      if (s.mode !== 'supply' || primary(s.recipe) !== item) continue;
-      const r = R[s.recipe];
-      let machines = Infinity;
-      for (const [ing, amt] of r.i) {
-        if (!(producer[ing] || []).length) continue;
-        const surplus = Math.max(0, (prod[ing] || 0) - (used[ing] || 0));
-        machines = Math.min(machines, surplus / (amt * 60 / r.t));
-      }
-      const rate = Math.min(machines * perMachine(s.recipe, item), capOf(item));
-      out[id] = isFinite(rate) ? rate : capOf(item);
-      tally(+id);
+  // forward pass: 'supply' slots run as fast as leftover input allows.
+  // Demand-driven use is served first (it's already in `used`). When several
+  // supply slots compete for the same leftover, it's split max-min fair:
+  // equal shares, and whatever a slot can't use (belt-capped or bottlenecked
+  // by another ingredient) is redistributed. Imports don't limit — the belt
+  // cap does. Coupled shares need a few sweeps to settle.
+  const sids = [];
+  for (const item of order)
+    for (const id of producer[item] || [])
+      if (cfg.slots[id].mode === 'supply' && primary(cfg.slots[id].recipe) === item) sids.push(id);
+
+  const perOut = (id, g) => {   // ingredient draw per unit of primary output
+    const s = cfg.slots[id], r = R[s.recipe];
+    const ing = r.i.find(x => x[0] === g);
+    return ing ? (ing[1] * 60 / r.t) / perMachine(s.recipe, primary(s.recipe)) : 0;
+  };
+  const backed = g => (producer[g] || []).length > 0;
+
+  const sRate = {}, allocPrev = {};
+  sids.forEach(id => { sRate[id] = capOf(primary(cfg.slots[id].recipe)); allocPrev[id] = {}; });
+
+  for (let sweep = 0; sweep < 12; sweep++) {
+    // totals including the current supply rates
+    const p2 = { ...prod }, u2 = { ...used };
+    for (const id of sids) {
+      const s = cfg.slots[id], r = R[s.recipe];
+      const m = sRate[id] / perMachine(s.recipe, primary(s.recipe));
+      for (const [it, amt] of r.o) p2[it] = (p2[it] || 0) + m * amt * 60 / r.t;
+      for (const [g, amt] of r.i) u2[g] = (u2[g] || 0) + m * amt * 60 / r.t;
     }
+    // a slot's honest ask for g: what it could use if g were free,
+    // given last sweep's shares of its OTHER ingredients
+    const rateIgnoring = (id, g0) => {
+      let nr = capOf(primary(cfg.slots[id].recipe));
+      for (const [g] of R[cfg.slots[id].recipe].i) {
+        if (g === g0 || !backed(g)) continue;
+        const a = allocPrev[id][g];
+        if (a !== undefined) nr = Math.min(nr, a / perOut(id, g));
+      }
+      return nr;
+    };
+    // max-min allocation of each contested leftover
+    const consumers = {};
+    for (const id of sids)
+      for (const [g] of R[cfg.slots[id].recipe].i)
+        if (backed(g)) (consumers[g] ||= []).push(id);
+    const alloc = {};
+    sids.forEach(id => alloc[id] = {});
+    for (const [g, cons] of Object.entries(consumers)) {
+      const curDraws = cons.reduce((a, id) => a + sRate[id] * perOut(id, g), 0);
+      let avail = Math.max(0, (p2[g] || 0) - (u2[g] || 0) + curDraws);
+      const asks = cons.map(id => ({ id, want: rateIgnoring(id, g) * perOut(id, g) }))
+        .sort((a, b) => a.want - b.want);
+      let left = asks.length;
+      for (const a of asks) {
+        const share = Math.min(a.want, avail / left);
+        alloc[a.id][g] = share; avail -= share; left--;
+      }
+    }
+    // new rates from the allocations
+    let maxDelta = 0;
+    for (const id of sids) {
+      let nr = capOf(primary(cfg.slots[id].recipe));
+      for (const [g] of R[cfg.slots[id].recipe].i)
+        if (backed(g)) nr = Math.min(nr, (alloc[id][g] || 0) / perOut(id, g));
+      maxDelta = Math.max(maxDelta, Math.abs(nr - sRate[id]));
+      sRate[id] = nr;
+      allocPrev[id] = alloc[id];
+    }
+    if (maxDelta < 0.01) break;
+  }
+
+  // feasibility clamp in topo order: fairness came from the iteration above,
+  // this guarantees no slot draws more than is actually there
+  for (const id of sids) {
+    const r = R[cfg.slots[id].recipe];
+    let nr = sRate[id];
+    for (const [g] of r.i) {
+      if (!backed(g)) continue;
+      const surplus = Math.max(0, (prod[g] || 0) - (used[g] || 0));
+      nr = Math.min(nr, surplus / perOut(id, g));
+    }
+    out[id] = nr;
+    tally(+id);
   }
 
   // imports (no facade producer) and deficits (facade producers can't cover use)
@@ -320,7 +387,7 @@ function renderInspector(res) {
     + (s.recipe ? '<div class="fld"><label>Rate mode</label><div class="modes">'
         + modes.map(([m, lbl]) => '<button data-m="' + m + '" aria-pressed="' + (s.mode === m) + '">' + lbl + '</button>').join('')
         + '</div></div>' : '')
-    + (s.mode === 'supply' ? '<span class="muted">Runs as fast as leftover input on the belts allows. Imported inputs don&rsquo;t limit it &mdash; the belt cap does.</span>' : '')
+    + (s.mode === 'supply' ? '<span class="muted">Runs as fast as leftover input on the belts allows. Leftovers contested by several supply slots are split fairly. Imported inputs don&rsquo;t limit it &mdash; the belt cap does.</span>' : '')
     + (s.mode === 'fixed' ? '<div class="fld"><label for="rin">Pinned rate /min</label><input type="number" id="rin" min="0" step="0.5" value="' + s.rate + '"></div>' : '')
     + (r ? '<div class="row"><span class="k">Machines</span><span>' + R[s.recipe].m + ' &times; ' + r.machines.toFixed(2) + '</span></div>'
          + '<div class="row"><span class="k">' + (r.fluid ? 'Pipe' : 'Belt') + ' load</span><span>' + fmt(r.rate) + ' / ' + r.cap + ' /min = <b>' + (r.belts).toFixed(2) + '</b></span></div>'
