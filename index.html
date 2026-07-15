@@ -19,7 +19,8 @@
   <button class="btn" id="save">Save JSON</button>
   <button class="btn" id="loadBtn">Load JSON</button>
   <input type="file" id="loadFile" accept=".json" hidden>
-  <button class="btn" id="reset">Reset to Phase 4</button>
+  <button class="btn" id="reset">Reset</button>
+  <button class="btn" id="clear">Clear grid</button>
 </header>
 
 <div class="cols">
@@ -31,13 +32,14 @@
     <p class="muted" style="margin:8px 2px 0">
       Rates flow <b>down</b> from the targets: each slot makes exactly what the slots above it ask for.
       Bar = belt load against one <span id="beltName"></span>. Click a slot to change its recipe.
+      <span class="slot-alt">Cyan name</span> = alternate recipe. Dashed outline = feeds the selected slot.
     </p>
   </div>
 
   <div>
     <div class="panel" id="inspector"></div>
     <div class="panel">
-      <h2>Space Elevator targets</h2>
+      <h2><span>Targets</span><span class="muted">/min</span></h2>
       <div class="body" id="targets"></div>
     </div>
     <div class="panel">
@@ -45,7 +47,11 @@
       <div class="body" id="warnings"></div>
     </div>
     <div class="panel">
-      <h2>Imports &amp; raw draw</h2>
+      <h2><span>Production</span><span class="muted">/min</span></h2>
+      <div class="body"><div class="scroll"><table id="prod"></table></div></div>
+    </div>
+    <div class="panel">
+      <h2><span>Imports &amp; raw draw</span><span class="muted">/min</span></h2>
       <div class="body"><div class="scroll"><table id="ports"></table></div></div>
     </div>
   </div>
