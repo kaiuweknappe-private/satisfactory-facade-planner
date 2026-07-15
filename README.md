@@ -4,10 +4,32 @@ Interactive planner for the Satisfactory giga-factory facade: the real slot grid
 (8 slots × levels, L1 tall for refineries), live demand-driven rate propagation,
 belt-load coloring per slot, and the up-only dataflow rule as an automatic check.
 
+**Live version:** https://kaiuweknappe-private.github.io/satisfactory-facade-planner/
+
 ## Run
 
-Open `index.html` in a browser. That's it — no build, no install, no server.
-The browser is the runtime; F12 is the debugger.
+Use the live link above, or open `index.html` in a browser — no build, no
+install, no server. The browser is the runtime; F12 is the debugger.
+
+The live version is served by GitHub Pages from this repo's `main` branch:
+every push redeploys it automatically (takes ~1 minute; check the repo's
+Actions tab for the "pages build and deployment" run).
+
+## State & saving
+
+Two layers, easy to confuse:
+
+- **Autosave (invisible):** after every change the config is written to the
+  browser's localStorage. Close the tab, come back, everything's still there —
+  no file involved. But localStorage is **per site and per browser**: the live
+  URL, a locally opened `index.html`, and another machine each have their own
+  independent autosave. They never sync.
+- **Save / Load JSON (explicit):** exports the config as a real file and reads
+  it back. This is the way to back up a state, move it between the live URL
+  and the local copy, or share it.
+
+Rule of thumb: autosave keeps you from losing work; the JSON file is how a
+state travels.
 
 ## Files
 
