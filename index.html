@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Facade Planner — Satisfactory</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+<header>
+  <h1>Facade Planner</h1>
+  <span class="sub" id="sub"></span>
+  <span class="spacer"></span>
+  <span class="ctl">
+    <label for="belt">Belt</label>
+    <select id="belt"></select>
+  </span>
+  <button class="btn" id="save">Save JSON</button>
+  <button class="btn" id="loadBtn">Load JSON</button>
+  <input type="file" id="loadFile" accept=".json" hidden>
+  <button class="btn" id="reset">Reset to Phase 4</button>
+</header>
+
+<div class="cols">
+  <div>
+    <div class="elev">
+      <div class="elev-head"><span>Elevation &mdash; front view</span><span id="elevNote"></span></div>
+      <div id="grid"></div>
+    </div>
+    <p class="muted" style="margin:8px 2px 0">
+      Rates flow <b>down</b> from the targets: each slot makes exactly what the slots above it ask for.
+      Bar = belt load against one <span id="beltName"></span>. Click a slot to change its recipe.
+    </p>
+  </div>
+
+  <div>
+    <div class="panel" id="inspector"></div>
+    <div class="panel">
+      <h2>Space Elevator targets</h2>
+      <div class="body" id="targets"></div>
+    </div>
+    <div class="panel">
+      <h2><span>Checks</span><span id="warnCount" class="muted"></span></h2>
+      <div class="body" id="warnings"></div>
+    </div>
+    <div class="panel">
+      <h2>Imports &amp; raw draw</h2>
+      <div class="body"><div class="scroll"><table id="ports"></table></div></div>
+    </div>
+  </div>
+</div>
+</div>
+<script src="data/game-data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
